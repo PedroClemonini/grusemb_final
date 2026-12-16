@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lavadora ESP32 — Painel BLE</title>
+<!--
+  Painel da lavadora via Web Bluetooth (so leitura, passo 2).
+  Le a caracteristica Status descrita em main/include/ble_status.h.
+  Precisa de Chrome ou Edge e de um contexto seguro: abra por http://localhost
+  (python3 -m http.server 8000 -d web) ou por https.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --text: #1d2330;
+    --muted: #6b7385;
+    --line: #e3e6ec;
+    --accent: #2f6fde;
+    --accent-soft: #e4ecfb;
+    --ok: #1f9d55;
+    --ok-soft: #e1f4e8;
+    --warn: #c98a00;
+    --warn-soft: #fbf1d8;
+    --bad: #d33a3a;
+    --bad-soft: #fbe3e3;
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b;
+      --card: #1b1f27;
+      --text: #e8ebf1;
+      --muted: #9aa2b3;
+      --line: #2b313c;
+      --accent: #6b9cf5;
+      --accent-soft: #22304a;
+      --ok: #4cc782;
+      --ok-soft: #1c3527;
+      --warn: #e2b23d;
+      --warn-soft: #3a3120;
+      --bad: #f06a6a;
+      --bad-soft: #3d2224;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--line);
+    background: var(--card);
+  }
+  header h1 { font-size: 18px; margin: 0; margin-right: auto; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 13px; font-weight: 600;
+    background: var(--line); color: var(--muted);
+  }
+  .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .pill.ok   { background: var(--ok-soft);   color: var(--ok); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.bad  { background: var(--bad-soft);  color: var(--bad); }
+  .pill.info { background: var(--accent-soft); color: var(--accent); }
+  button {
+    font: inherit; font-weight: 600;
+    padding: 8px 16px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+
+  main {
+    display: grid; gap: 16px; padding: 20px 24px 32px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    max-width: 1200px; margin: 0 auto;
+  }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 640px) { main { grid-template-columns: 1fr; padding: 16px; } }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 18px;
+    min-width: 0;
+  }
+  .card h2 {
+    font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 0 0 14px;
+  }
+  .span2 { grid-column: span 2; }
+  @media (max-width: 640px) { .span2 { grid-column: span 1; } }
+
+  .notice {
+    grid-column: 1 / -1;
+    padding: 12px 16px; border-radius: var(--radius);
+    background: var(--warn-soft); color: var(--warn); font-weight: 600;
+  }
+  .notice.bad { background: var(--bad-soft); color: var(--bad); }
+  .hidden { display: none !important; }
+
+  .cycle { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+  .cycle-info { flex: 1; min-width: 240px; }
+  .state { font-size: 28px; font-weight: 700; margin: 0; }
+  .sub { color: var(--muted); margin: 2px 0 10px; }
+  .bigtime { margin: 0 0 16px; }
+  .bigtime b { font-size: 36px; font-variant-numeric: tabular-nums; }
+  .bigtime span { color: var(--muted); margin-left: 6px; }
+
+  :root {
+    --m-body: #fbfcfd;  --m-edge: #d3d9e2;  --m-panel: #eef1f5;
+    --m-rim: #dfe4ea;   --m-drum: #9fadbc;  --m-drum-in: #5d6b7b;
+    --m-glass: #cfe6f7; --m-water: #4a9be8; --m-foam: #a9d0f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --m-body: #262c36;  --m-edge: #3b4452;  --m-panel: #2e3540;
+      --m-rim: #48515f;   --m-drum: #55606e;  --m-drum-in: #1d232b;
+      --m-glass: #7fb6e6; --m-water: #3d86d6; --m-foam: #7fb2e8;
+    }
+  }
+  .washer-wrap { flex: none; width: 250px; }
+  .washer { width: 100%; height: auto; display: block; overflow: visible; }
+  .washer .shadow { fill: #000; opacity: .08; }
+  .washer .body  { fill: var(--m-body); stroke: var(--m-edge); stroke-width: 1.5; }
+  .washer .panel { fill: var(--m-panel); stroke: var(--m-edge); stroke-width: 1.5; }
+  .washer .foot  { fill: var(--m-edge); }
+  .washer .knob-body { fill: var(--m-body); stroke: var(--m-edge); stroke-width: 2; }
+  .washer .knob-tick { stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; }
+  .washer .knob-tick.on { stroke: var(--accent); stroke-width: 2.5; }
+  .washer #knobPointer {
+    stroke: var(--accent); stroke-width: 3; stroke-linecap: round;
+    transform-origin: 46px 36px; transition: transform .25s ease-out;
+  }
+  .washer .lcd { fill: #12241a; }
+  .washer .lcd-time  { fill: #6dffa8; font: 700 15px ui-monospace, "SF Mono", Menlo, monospace; }
+  .washer .lcd-label { fill: #6dffa8; font: 600 6.5px ui-monospace, monospace; letter-spacing: .08em; opacity: .8; }
+  .washer.st-error .lcd-time, .washer.st-error .lcd-label { fill: #ff7070; }
+  .washer.st-paused .lcd-time { animation: blink 1s steps(2, start) infinite; }
+  .washer .led { fill: #3b4350; transition: fill .08s; }
+  .washer .led.r.on { fill: #ff4d4d; filter: drop-shadow(0 0 3px #ff4d4d); }
+  .washer .led.y.on { fill: #ffc533; filter: drop-shadow(0 0 3px #ffc533); }
+  .washer .led.g.on { fill: #3ddc84; filter: drop-shadow(0 0 3px #3ddc84); }
+  .washer .ring-track { fill: none; stroke: var(--m-panel); stroke-width: 6; }
+  .washer #progressArc {
+    fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round;
+    transition: stroke-dashoffset .6s ease, stroke .3s;
+  }
+  .washer.st-paused #progressArc { stroke: var(--warn); }
+  .washer.st-error  #progressArc { stroke: var(--bad); }
+  .washer.st-done   #progressArc { stroke: var(--ok); }
+  .washer .drum-back { fill: var(--m-drum-in); }
+  .washer .drum-lip  { fill: none; stroke: var(--m-drum); stroke-width: 3; }
+  .washer #drum { transform-origin: 120px 168px; }
+  .washer .hole   { fill: var(--m-drum); opacity: .7; }
+  .washer .paddle { fill: var(--m-drum); }
+  .washer .streak { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 10 16; opacity: 0; transition: opacity .4s; }
+  .washer.st-spinning.motor-on .streak { opacity: .45; }
+
+  .washer .water-body { fill: var(--m-water); opacity: .55; }
+  .washer .water-back { fill: var(--m-water); opacity: .3; }
+  .washer.st-washing .water-body { fill: var(--m-foam); opacity: .75; }
+  .washer .wave-front { animation: wave 2.4s linear infinite; }
+  .washer .wave-back  { animation: wave 3.6s linear infinite reverse; }
+  .washer.motor-on .wave-front { animation-duration: 1s; }
+  .washer.motor-on .wave-back  { animation-duration: 1.6s; }
+  .washer .rough { display: none; }
+  .washer.motor-on .rough { display: inline; }
+  .washer.motor-on .calm  { display: none; }
+  @keyframes wave { to { transform: translateX(-40px); } }
+
+  .washer .bubble { fill: #fff; opacity: 0; }
+  .washer.st-washing .bubble,
+  .washer.st-rinsing .bubble:nth-child(odd) { animation: rise 2.2s ease-in infinite; }
+  .washer .bubble:nth-child(2) { animation-delay: .4s !important; }
+  .washer .bubble:nth-child(3) { animation-delay: .9s !important; }
+  .washer .bubble:nth-child(4) { animation-delay: 1.3s !important; }
+  .washer .bubble:nth-child(5) { animation-delay: .2s !important; }
+  .washer .bubble:nth-child(6) { animation-delay: 1.7s !important; }
+  .washer .bubble:nth-child(7) { animation-delay: .7s !important; }
+  .washer .bubble:nth-child(8) { animation-delay: 1.1s !important; }
+  @keyframes rise {
+    0%   { transform: translateY(0);     opacity: 0; }
+    20%  { opacity: .8; }
+    100% { transform: translateY(-38px); opacity: 0; }
+  }
+
+  .washer .drop { fill: var(--m-water); opacity: 0; }
+  .washer.st-filling .drop-in  { animation: fall-in .7s ease-in infinite; }
+  .washer.st-draining .drop-out { animation: fall-out .6s ease-in infinite; }
+  .washer .drop:nth-of-type(2) { animation-delay: .23s !important; }
+  .washer .drop:nth-of-type(3) { animation-delay: .46s !important; }
+  @keyframes fall-in  { 0% { transform: translateY(0); opacity: .9; } 100% { transform: translateY(70px); opacity: 0; } }
+  @keyframes fall-out { 0% { transform: translateY(0); opacity: .9; } 100% { transform: translateY(16px); opacity: 0; } }
+  .washer .hose { fill: none; stroke: var(--m-edge); stroke-width: 5; stroke-linecap: round; }
+
+  .washer .rim   { fill: none; stroke: var(--m-rim); stroke-width: 14; }
+  .washer .rim-edge { fill: none; stroke: var(--m-edge); stroke-width: 1.5; }
+  .washer .glass { fill: var(--m-glass); opacity: .22; }
+  .washer .handle { fill: var(--m-edge); }
+  .washer #door { transform-origin: 42px 168px; transition: transform .6s cubic-bezier(.3, 1.4, .5, 1); }
+  .washer.unlocked #door { transform: scaleX(.5) skewY(-6deg); }
+  .washer .lock { fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; }
+  .washer .lock-body { fill: var(--muted); }
+  .washer:not(.unlocked) .lock, .washer:not(.unlocked) .lock-body { stroke: var(--ok); }
+  .washer:not(.unlocked) .lock-body { fill: var(--ok); }
+  .washer .shackle { transition: transform .3s; transform-origin: 216.5px 92px; }
+  .washer.unlocked .shackle { transform: translateY(-3px) rotate(25deg); }
+
+  .washer.st-spinning.motor-on .machine { animation: shake .09s linear infinite; }
+  @keyframes shake {
+    0%   { transform: translate(0, 0); }
+    25%  { transform: translate(.9px, -.4px); }
+    50%  { transform: translate(-.6px, .5px); }
+    75%  { transform: translate(.5px, .6px); }
+    100% { transform: translate(-.8px, -.3px); }
+  }
+
+  .washer .sparkle { fill: var(--ok); opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .washer.st-done .sparkle { animation: twinkle 1.4s ease-in-out infinite; }
+  .washer .sparkle:nth-of-type(2) { animation-delay: .35s !important; }
+  .washer .sparkle:nth-of-type(3) { animation-delay: .7s !important; }
+  .washer .sparkle:nth-of-type(4) { animation-delay: 1.05s !important; }
+  @keyframes twinkle { 0%, 100% { opacity: 0; transform: scale(.3); } 50% { opacity: 1; transform: scale(1); } }
+
+  @keyframes blink { to { visibility: hidden; } }
+
+  .washer.frozen * { animation-play-state: paused !important; }
+  @media (prefers-reduced-motion: reduce) {
+    .washer * { animation: none !important; transition: none !important; }
+  }
+  .phases { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 16px; }
+  .phase {
+    flex: 1; min-width: 96px;
+    padding: 8px 6px; border-radius: 10px;
+    background: var(--bg); color: var(--muted);
+    font-size: 12.5px; font-weight: 600; text-align: center;
+  }
+  .phase .t { display: block; font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .phase.done { background: var(--ok-soft); color: var(--ok); }
+  .phase.now  { background: var(--accent); color: #fff; }
+  .phase.now.paused { background: var(--warn); }
+
+  .programs { list-style: none; margin: 0; padding: 0; }
+  .programs li {
+    display: grid; grid-template-columns: 22px 1fr auto auto; gap: 10px; align-items: center;
+    padding: 7px 10px; border-radius: 10px;
+  }
+  .programs li + li { margin-top: 2px; }
+  .programs .n { color: var(--muted); font-size: 12px; text-align: center; }
+  .programs .meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .programs li.selected { background: var(--accent-soft); font-weight: 700; }
+  .programs li.selected .n { color: var(--accent); }
+  .programs li.knob:not(.selected) { outline: 1px dashed var(--muted); }
+  .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .metric { background: var(--bg); border-radius: 10px; padding: 12px; }
+  .metric .k { color: var(--muted); font-size: 12px; }
+  .metric .v { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin-top: 8px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .bar.limit > span { background: var(--ok); }
+  .bar.limit.over > span { background: var(--bad); }
+  .flags { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+
+  canvas { width: 100%; height: 160px; display: block; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  .adc { position: relative; height: 28px; margin: 14px 0 4px; }
+  .adc .track { position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--line); }
+  .adc .tick { position: absolute; top: 6px; width: 1px; height: 16px; background: var(--muted); opacity: .5; }
+  .adc .thumb {
+    position: absolute; top: 4px; width: 20px; height: 20px; margin-left: -10px;
+    border-radius: 50%; background: var(--accent); border: 3px solid var(--card);
+    box-shadow: 0 0 0 1px var(--line); transition: left .2s;
+  }
+
+  .log { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; font-size: 13px; }
+  .log li { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .log time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Máquina de lavar</h1>
+  <span id="connPill" class="pill">Desconectada</span>
+  <!--<button id="btnDemo">Demonstração</button>-->
+  <button id="btnConnect" class="primary">Conectar</button>
+</header>
+
+<main>
+  <div id="noBt" class="notice hidden">
+    Este navegador não tem Web Bluetooth. Use Chrome ou Edge, aberto por http://localhost
+    ou https. No Linux, pode ser preciso ligar
+    <code>chrome://flags/#enable-experimental-web-platform-features</code>.
+    O modo Demonstração funciona mesmo assim.
+  </div>
+  <div id="alert" class="notice bad hidden"></div>
+
+  <section class="card span2">
+    <h2>Ciclo</h2>
+    <div class="cycle">
+      <div class="washer-wrap">
+        <!-- Maquina de lavar. Partes repetidas (marcas do botao, furos, pas, ondas) sao
+             geradas no JS em buildWasher(); a animacao fica em animateWasher(). -->
+        <svg id="washer" class="washer" viewBox="0 0 250 292" role="img" aria-label="Máquina de lavar">
+          <defs>
+            <clipPath id="drumClip"><circle cx="120" cy="168" r="62"/></clipPath>
+            <radialGradient id="glassShine" cx="32%" cy="28%" r="80%">
+              <stop offset="0" stop-color="#fff" stop-opacity=".55"/>
+              <stop offset=".45" stop-color="#fff" stop-opacity=".08"/>
+              <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+
+          <ellipse class="shadow" cx="122" cy="284" rx="100" ry="6"/>
+
+          <g class="machine">
+            <rect class="foot" x="38" y="268" width="22" height="12" rx="3"/>
+            <rect class="foot" x="180" y="268" width="22" height="12" rx="3"/>
+            <path class="hose" d="M220 244 h7 q7 0 7 7 v22"/>
+            <rect class="body" x="20" y="8" width="200" height="266" rx="18"/>
+
+            <!-- Painel: botao (segue o POT), visor e os 3 LEDs da placa -->
+            <path class="panel" d="M20 26 a18 18 0 0 1 18 -18 h164 a18 18 0 0 1 18 18 v38 h-200 z"/>
+            <g id="knobTicks"></g>
+            <circle class="knob-body" cx="46" cy="36" r="13"/>
+            <line id="knobPointer" x1="46" y1="36" x2="46" y2="26"/>
+            <rect class="lcd" x="74" y="20" width="90" height="32" rx="5"/>
+            <text id="lcdTime" class="lcd-time" x="119" y="38" text-anchor="middle">--:--</text>
+            <text id="lcdLabel" class="lcd-label" x="119" y="47" text-anchor="middle">LAVADORA</text>
+            <circle id="ledR" class="led r" cx="182" cy="36" r="4.5"/>
+            <circle id="ledY" class="led y" cx="196" cy="36" r="4.5"/>
+            <circle id="ledG" class="led g" cx="210" cy="36" r="4.5"/>
+
+            <!-- Cadeado da porta -->
+            <path class="lock shackle" d="M209.5 92 v-3.5 a3.5 3.5 0 0 1 7 0 v3.5"/>
+            <rect class="lock lock-body" x="207" y="92" width="12" height="9" rx="2"/>
+
+            <!-- Progresso do ciclo em volta da porta -->
+            <circle class="ring-track" cx="120" cy="168" r="88"/>
+            <circle id="progressArc" cx="120" cy="168" r="88" transform="rotate(-90 120 168)"
+                    stroke-dasharray="552.92" stroke-dashoffset="552.92"/>
+
+            <!-- Tambor, visto pela porta -->
+            <g clip-path="url(#drumClip)">
+              <circle class="drum-back" cx="120" cy="168" r="62"/>
+              <g id="drum">
+                <g id="drumHoles"></g>
+                <!-- Roupas -->
+                <path d="M96 200 l6 -4 h12 l6 4 l-4 6 h-2 v10 h-12 v-10 h-2 z" fill="#e25b5b"/>
+                <rect x="116" y="208" width="22" height="11" rx="3" fill="#4aa3a8"/>
+                <path d="M134 196 h9 v8 a5 5 0 0 1 -5 5 h-8 a4 4 0 0 1 0 -8 h4 z" fill="#f2b84b"/>
+                <circle class="streak" cx="120" cy="168" r="44"/>
+                <circle class="streak" cx="120" cy="168" r="28" style="stroke-dasharray: 6 12"/>
+              </g>
+              <g id="water">
+                <path id="waveBackCalm"   class="water-back wave-back calm"/>
+                <path id="waveBackRough"  class="water-back wave-back rough"/>
+                <path id="waveFrontCalm"  class="water-body wave-front calm"/>
+                <path id="waveFrontRough" class="water-body wave-front rough"/>
+                <g class="bubbles">
+                  <circle class="bubble" cx="86"  cy="34" r="3"/>
+                  <circle class="bubble" cx="100" cy="22" r="2"/>
+                  <circle class="bubble" cx="112" cy="40" r="3.5"/>
+                  <circle class="bubble" cx="125" cy="28" r="2.2"/>
+                  <circle class="bubble" cx="137" cy="38" r="3"/>
+                  <circle class="bubble" cx="148" cy="24" r="2"/>
+                  <circle class="bubble" cx="158" cy="36" r="2.6"/>
+                  <circle class="bubble" cx="118" cy="18" r="1.8"/>
+                </g>
+              </g>
+              <g>
+                <ellipse class="drop drop-in" cx="112" cy="110" rx="1.8" ry="3.2"/>
+                <ellipse class="drop drop-in" cx="121" cy="110" rx="1.8" ry="3.2"/>
+                <ellipse class="drop drop-in" cx="129" cy="110" rx="1.8" ry="3.2"/>
+              </g>
+              <circle class="drum-lip" cx="120" cy="168" r="61"/>
+            </g>
+
+            <!-- Agua saindo pela mangueira -->
+            <g>
+              <ellipse class="drop drop-out" cx="234" cy="276" rx="1.8" ry="3"/>
+              <ellipse class="drop drop-out" cx="234" cy="276" rx="1.8" ry="3"/>
+              <ellipse class="drop drop-out" cx="234" cy="276" rx="1.8" ry="3"/>
+            </g>
+
+            <!-- Porta (vidro + aro). Abre quando a trava solta. -->
+            <g id="door">
+              <circle class="glass" cx="120" cy="168" r="64"/>
+              <circle cx="120" cy="168" r="64" fill="url(#glassShine)"/>
+              <circle class="rim" cx="120" cy="168" r="71"/>
+              <circle class="rim-edge" cx="120" cy="168" r="78"/>
+              <circle class="rim-edge" cx="120" cy="168" r="64"/>
+              <rect class="handle" x="186" y="156" width="9" height="24" rx="4"/>
+            </g>
+
+            <!-- Brilhos de ciclo concluido -->
+            <g>
+              <path class="sparkle" d="M34 78 L35.5 82.5 L40 84 L35.5 85.5 L34 90 L32.5 85.5 L28 84 L32.5 82.5 Z"/>
+              <path class="sparkle" d="M188 72 L189.5 76.5 L194 78 L189.5 79.5 L188 84 L186.5 79.5 L182 78 L186.5 76.5 Z"/>
+              <path class="sparkle" d="M36 246 L37.5 250.5 L42 252 L37.5 253.5 L36 258 L34.5 253.5 L30 252 L34.5 250.5 Z"/>
+              <path class="sparkle" d="M204 244 L205.5 248.5 L210 250 L205.5 251.5 L204 256 L202.5 251.5 L198 250 L202.5 248.5 Z"/>
+            </g>
+          </g>
+        </svg>
+      </div>
+      <div class="cycle-info">
+        <p id="stateName" class="state">—</p>
+        <p id="stateSub" class="sub">Conecte à lavadora ou abra a demonstração.</p>
+        <p class="bigtime"><b id="bigTime">--:--</b><span id="bigLabel">sem dados</span></p>
+      </div>
+    </div>
+    <div id="phases" class="phases"></div>
+  </section>
+
+  <section class="card">
+    <h2>Programas</h2>
+    <ul id="programs" class="programs"></ul>
+    <p class="hint">Escolha girando o potenciômetro. Trocar durante a lavagem pausa a máquina; aperte BT2 para iniciar o novo programa.</p>
+  </section>
+
+  <section class="card">
+    <h2>Sensores</h2>
+    <div class="metrics">
+      <div class="metric">
+        <div class="k">Temperatura</div>
+        <div class="v" id="temp">--</div>
+        <div class="bar limit" id="tempBar"><span></span></div>
+      </div>
+      <div class="metric">
+        <div class="k">Umidade</div>
+        <div class="v" id="hum">--</div>
+        <div class="bar limit" id="humBar"><span></span></div>
+      </div>
+    </div>
+    <div class="flags">
+      <span id="doorPill" class="pill">Porta</span>
+      <span id="relayPill" class="pill">Relé</span>
+      <span id="sensorPill" class="pill">DHT11</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Motor</h2>
+    <div class="metric">
+      <div class="k">PWM</div>
+      <div class="v" id="duty">--</div>
+      <div class="bar" id="dutyBar"><span></span></div>
+    </div>
+    <canvas id="chart"></canvas>
+    <div class="legend">
+      <span><i style="background:var(--accent)"></i>Motor %</span>
+      <span><i style="background:var(--warn)"></i>Temperatura °C</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Diagnóstico</h2>
+    <div class="adc" id="adc"><div class="track"></div><div class="thumb" id="adcThumb" style="left:0"></div></div>
+    <dl>
+      <dt>ADC do potenciômetro</dt><dd id="adcRaw">--</dd>
+      <dt>Posição do potenciômetro</dt><dd id="knob">--</dd>
+      <dt>Protocolo</dt><dd id="proto">--</dd>
+      <dt>Pacotes/s</dt><dd id="rate">--</dd>
+      <dt>Último pacote</dt><dd id="age">--</dd>
+    </dl>
+  </section>
+
+  <section class="card span2">
+    <h2>Eventos</h2>
+    <ul id="log" class="log"></ul>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const SERVICE_UUID = '6e5a0001-7d3c-4b8e-9f21-3a1c5d0e8b10';
+const STATUS_UUID  = '6e5a0002-7d3c-4b8e-9f21-3a1c5d0e8b10';
+const DEVICE_NAME  = 'Lavadora-ESP32';
+const PROTO_VERSION = 1;
+const PACKET_LEN = 18;
+
+// Bits do byte 5 do pacote (os tres sim / nao da placa)
+const FLAG_DOOR_LOCKED = 1 << 0;
+const FLAG_RELAY_ON    = 1 << 1;
+const FLAG_SENSORS_OK  = 1 << 2;
+
+// wash_state_t (app_types.h)
+const STATE = { IDLE: 0, FILLING: 1, WASHING: 2, RINSING: 3, SPINNING: 4, DRAINING: 5, DONE: 6, PAUSED: 7, ERROR: 8 };
+const STATE_NAMES = ['Em espera', 'Enchendo', 'Lavagem', 'Enxágue', 'Centrifugação', 'Drenagem',
+                     'Concluído', 'Pausado', 'Erro'];
+const PHASES = [STATE.FILLING, STATE.WASHING, STATE.RINSING, STATE.SPINNING, STATE.DRAINING];
+
+// app_error_t (app_types.h)
+const ERROR_NAMES = ['Nenhum', 'Superaquecimento', 'Vazamento', 'Falha no sensor DHT11', 'Porta aberta'];
+
+// Espelha k_programs (washer_fsm.c): tempos das fases em s e rpm da centrifugacao.
+// No passo 3 isso vem da propria placa, por uma caracteristica "Programas".
+const PROGRAMS = [
+  { name: 'Dia a dia', phases: [5, 30, 20, 20, 5], wash: 60, rinse: 40, rpm: 1000 },
+  { name: 'Rápido',    phases: [5, 15, 10, 10, 5], wash: 60, rinse: 40, rpm: 1000 },
+  { name: 'Delicado',  phases: [5, 20, 20,  5, 5], wash: 35, rinse: 25, rpm:  600 },
+  { name: 'Pesado',    phases: [8, 45, 30, 30, 8], wash: 80, rinse: 50, rpm: 1200 },
+  { name: 'Brancas',   phases: [8, 40, 30, 20, 8], wash: 70, rinse: 45, rpm: 1000 },
+  { name: 'Manchas',   phases: [8, 60, 30, 20, 8], wash: 85, rinse: 50, rpm: 1000 },
+  { name: 'Eco',       phases: [4, 35, 15, 15, 4], wash: 45, rinse: 30, rpm:  800 },
+];
+// Duracao total de um programa em segundos (0 se o indice for desconhecido)
+const totalOf = p => PROGRAMS[p] ? PROGRAMS[p].phases.reduce((a, b) => a + b, 0) : 0;
+
+const MAX_TEMP_C = 40;   // WASH_MAX_TEMP_C
+const MAX_HUM_PCT = 90;  // WASH_MAX_HUM_PCT
+const RPM_AT_FULL = 1200;  // RPM_AT_FULL (washer_fsm.c): 100% de PWM
+
+function parsePacket(view) {
+  if (view.byteLength < PACKET_LEN) return null;
+  const flags = view.getUint8(5);
+  return {
+    version:     view.getUint8(0),
+    state:       view.getUint8(1),
+    resumeState: view.getUint8(2),
+    program:     view.getUint8(3),
+    error:       view.getUint8(4),
+    doorLocked:  !!(flags & FLAG_DOOR_LOCKED),
+    relayOn:     !!(flags & FLAG_RELAY_ON),
+    sensorsOk:   !!(flags & FLAG_SENSORS_OK),
+    duty:        view.getUint8(6),
+    knob:        view.getUint8(7),
+    phaseLeft:   view.getUint16(8, true),
+    totalLeft:   view.getUint16(10, true),
+    temperature: view.getInt16(12, true) / 10,
+    humidity:    view.getUint16(14, true) / 10,
+    potRaw:      view.getUint16(16, true),
+  };
+}
+
+const $ = id => document.getElementById(id);   // atalho: $('temp') = elemento com id="temp"
+const ARC_LEN = 2 * Math.PI * 88;   // comprimento do anel de progresso em volta da porta (raio 88)
+const STATE_KEYS = ['idle', 'filling', 'washing', 'rinsing', 'spinning', 'draining', 'done', 'paused', 'error'];
+const LCD_NAMES  = ['ESPERA', 'ENCHENDO', 'LAVAGEM', 'ENXAGUE', 'CENTRIFUGA', 'DRENAGEM', 'CONCLUIDO', 'PAUSADO', 'ERRO'];
+// Tira acentos e poe em maiusculas, como o OLED (a fonte 8x8 so tem ASCII)
+const ascii = t => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+
+// 75 -> "01:15"
+const mmss = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+const isRunning = s => s >= STATE.FILLING && s <= STATE.DRAINING;
+
+function setPill(el, cls, text) {
+  el.className = 'pill' + (cls ? ' ' + cls : '');
+  el.textContent = text;
+}
+
+function setBar(el, fraction, over) {
+  el.firstElementChild.style.width = `${Math.max(0, Math.min(1, fraction)) * 100}%`;
+  el.classList.toggle('over', !!over);
+}
+
+function buildStatic() {
+  $('programs').innerHTML = PROGRAMS.map((program, index) =>
+    `<li data-i="${index}"><span class="n">${index + 1}</span><span>${program.name}</span>` +
+    `<span class="meta">${mmss(totalOf(index))}</span><span class="meta">${program.rpm} rpm</span></li>`
+  ).join('');
+
+  // Marcas das 7 faixas na regua do ADC (fronteiras a cada 585 contagens)
+  const adcRuler = $('adc');
+  const bandWidth = 4096 / PROGRAMS.length;
+  for (let i = 1; i < PROGRAMS.length; i++) {
+    const tick = document.createElement('div');
+    tick.className = 'tick';
+    tick.style.left = `${(i * Math.floor(bandWidth)) / 4095 * 100}%`;
+    adcRuler.appendChild(tick);
+  }
+  renderPhases(null);
+  buildWasher();
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const DRUM_CX = 120, DRUM_CY = 168, DRUM_R = 62;
+const KNOB_CX = 46, KNOB_CY = 36, KNOB_SWEEP = 270;   // botao gira de -135 a +135 graus
+
+function svgEl(tag, attrs, parent) {
+  const element = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
+  parent.appendChild(element);
+  return element;
+}
+
+function wavePath(amp, shift = 0, dy = 0) {
+  const x0 = -120 + shift;
+  let d = `M${x0} ${dy}`;
+  for (let x = x0; x < 380; x += 40) d += ` q10 ${-amp} 20 0 q10 ${amp} 20 0`;
+  return d + ` V140 H${x0} Z`;
+}
+
+function buildWasher() {
+  // Marcas do botao: uma por programa, no centro de cada faixa do ADC
+  const ticks = $('knobTicks');
+  PROGRAMS.forEach((program, index) => {
+    const angleDeg = -KNOB_SWEEP / 2 + (index + .5) / PROGRAMS.length * KNOB_SWEEP;
+    const angleRad = (angleDeg - 90) * Math.PI / 180;
+    svgEl('line', {
+      class: 'knob-tick', 'data-i': index,
+      x1: KNOB_CX + Math.cos(angleRad) * 16, y1: KNOB_CY + Math.sin(angleRad) * 16,
+      x2: KNOB_CX + Math.cos(angleRad) * 19, y2: KNOB_CY + Math.sin(angleRad) * 19,
+    }, ticks);
+  });
+
+  // Furos e pas do tambor (giram juntos no grupo #drum)
+  const holes = $('drumHoles');
+  for (let i = 0; i < 18; i++) {
+    const angleRad = i / 18 * 2 * Math.PI;
+    svgEl('circle', { class: 'hole', r: 1.6,
+      cx: DRUM_CX + Math.cos(angleRad) * 55, cy: DRUM_CY + Math.sin(angleRad) * 55 }, holes);
+  }
+  for (const angleDeg of [0, 120, 240]) {
+    svgEl('rect', { class: 'paddle', x: DRUM_CX - 4, y: DRUM_CY - DRUM_R, width: 8, height: 13, rx: 3,
+      transform: `rotate(${angleDeg} ${DRUM_CX} ${DRUM_CY})` }, holes);
+  }
+
+  // A onda de tras fica meio periodo deslocada, para as duas nao andarem juntas
+  $('waveBackCalm').setAttribute('d', wavePath(2.5, -20, 3));
+  $('waveBackRough').setAttribute('d', wavePath(6, -20, 3));
+  $('waveFrontCalm').setAttribute('d', wavePath(3));
+  $('waveFrontRough').setAttribute('d', wavePath(8));
+
+  requestAnimationFrame(animateWasher);
+}
+
+function renderWasher(status) {
+  const w = $('washer');
+  const frozen = status.state === STATE.PAUSED || status.state === STATE.ERROR;
+  w.setAttribute('class', [
+    'washer', `st-${STATE_KEYS[status.state] ?? 'idle'}`,
+    status.duty > 0 ? 'motor-on' : '',
+    status.doorLocked ? '' : 'unlocked',
+    frozen ? 'frozen' : '',
+  ].join(' ').trim());
+
+  // Botao: aponta para a leitura real do POT, e a marca do programa da posicao acende
+  $('knobPointer').style.transform = `rotate(${-KNOB_SWEEP / 2 + status.potRaw / 4095 * KNOB_SWEEP}deg)`;
+  for (const t of $('knobTicks').children) t.classList.toggle('on', Number(t.dataset.i) === status.knob);
+
+  // Visor: como o OLED, em ASCII
+  const total = totalOf(status.program);
+  let time = mmss(total), label = ascii(PROGRAMS[status.program]?.name ?? '?');
+  if (status.state === STATE.DONE) { time = 'FIM'; label = 'CONCLUIDO'; }
+  else if (status.state === STATE.ERROR) { time = 'ERRO'; label = ascii(ERROR_NAMES[status.error] ?? '').slice(0, 16); }
+  else if (status.state !== STATE.IDLE) { time = mmss(status.totalLeft); label = LCD_NAMES[isRunning(status.state) ? status.state : status.resumeState]; }
+  $('lcdTime').textContent = time;
+  $('lcdLabel').textContent = label;
+
+  // Anel de progresso em volta da porta
+  let progress = 0;
+  if (status.state === STATE.DONE) progress = 1;
+  else if (status.state !== STATE.IDLE && total) progress = 1 - Math.min(status.totalLeft, total) / total;
+  $('progressArc').style.strokeDashoffset = ARC_LEN * (1 - progress);
+}
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const drumAnim = {
+  prev: 0,       // horario do quadro anterior (ms), para calcular o dt
+  angle: 0,      // angulo atual do tambor (graus)
+  speed: 0,      // velocidade atual (graus/s); persegue a velocidade alvo com inercia
+  dir: 1,        // sentido da batida na lavagem / enxague (+1 ou -1)
+  lastDuty: 0,   // forca do motor no quadro anterior: 0 -> >0 marca uma nova batida
+  level: 0,      // altura da agua desenhada, 0 (vazio) a 1 (cheio)
+};
+
+function waterTarget(status) {
+  const program = PROGRAMS[status.program];
+  const phaseIndex = PHASES.indexOf(status.state);
+  const phaseProgress = program && phaseIndex >= 0 ? 1 - Math.min(status.phaseLeft, program.phases[phaseIndex]) / program.phases[phaseIndex] : 0;
+  switch (status.state) {
+    case STATE.FILLING:  return .5 * phaseProgress;           // sobe enquanto enche
+    case STATE.WASHING:
+    case STATE.RINSING:  return .5;
+    case STATE.SPINNING: return .5 - .38 * phaseProgress;     // a centrifugacao expulsa a agua
+    case STATE.DRAINING: return .12 * (1 - phaseProgress);    // a bomba tira o resto
+    case STATE.PAUSED:
+    case STATE.ERROR:    return null;
+    default:          return 0;
+  }
+}
+
+function ledsFor(status, nowMs) {
+  const blink = halfPeriodMs => Math.floor(nowMs / halfPeriodMs) % 2 === 0;
+  let red = !status.doorLocked, yellow = false, green = false;
+  switch (status.state) {
+    case STATE.IDLE:     green = true; break;
+    case STATE.FILLING:
+    case STATE.DRAINING: yellow = true; break;
+    case STATE.WASHING:  yellow = blink(800); break;
+    case STATE.RINSING:  yellow = blink(400); break;
+    case STATE.SPINNING: yellow = blink(100); break;
+    case STATE.DONE:     green = blink(500); break;
+    case STATE.PAUSED:   red = blink(500); break;
+    default:          red = true;
+  }
+  return { red, yellow, green };
+}
+
+function animateWasher(now) {
+  // Segundos desde o quadro anterior. Limitado a 50 ms: se a aba ficou escondida,
+  // o tambor nao da um salto gigante quando ela volta.
+  const dt = Math.min(.05, (now - (drumAnim.prev || now)) / 1000);
+  drumAnim.prev = now;
+  const status = lastStatus;
+
+  // Velocidade alvo do tambor (graus/s), pela forca real do motor
+  let targetSpeed = 0;
+  if (status && isRunning(status.state) && status.duty > 0) {
+    if (status.state === STATE.SPINNING) {
+      targetSpeed = status.duty * 12;                            // ~1000 graus/s a 83%
+    } else {
+      if (drumAnim.lastDuty === 0) drumAnim.dir = -drumAnim.dir;   // nova batida: inverte o sentido
+      targetSpeed = drumAnim.dir * (60 + status.duty * 2.4);
+    }
+  }
+  drumAnim.lastDuty = status && isRunning(status.state) ? status.duty : 0;
+  if (reducedMotion) targetSpeed *= .15;
+
+  // Inercia: o tambor acelera e freia aos poucos
+  drumAnim.speed += (targetSpeed - drumAnim.speed) * Math.min(1, dt * 3);
+  drumAnim.angle += drumAnim.speed * dt;
+
+  // Parado em espera ou concluido: a roupa assenta no fundo
+  const resting = !status || status.state === STATE.IDLE || status.state === STATE.DONE;
+  if (resting && Math.abs(drumAnim.speed) < 20) {
+    const uprightAngle = Math.round(drumAnim.angle / 360) * 360;
+    drumAnim.angle += (uprightAngle - drumAnim.angle) * Math.min(1, dt * 2);
+  }
+  drumAnim.angle %= 3600;
+  $('drum').style.transform = `rotate(${drumAnim.angle}deg)`;
+
+  // Nivel da agua
+  const waterGoal = status ? waterTarget(status) : 0;
+  if (waterGoal !== null) drumAnim.level += (waterGoal - drumAnim.level) * Math.min(1, dt * 3);
+  const surface = DRUM_CY + DRUM_R - drumAnim.level * 2 * DRUM_R;
+  $('water').setAttribute('transform', `translate(0 ${surface.toFixed(1)})`);
+
+  // LEDs
+  const leds = status ? ledsFor(status, now) : { red: false, yellow: false, green: false };
+  $('ledR').classList.toggle('on', leds.red);
+  $('ledY').classList.toggle('on', leds.yellow);
+  $('ledG').classList.toggle('on', leds.green);
+
+  requestAnimationFrame(animateWasher);
+}
+
+function renderPhases(status) {
+  const program = status ? PROGRAMS[status.program] : null;
+  const current = !status ? -1 : isRunning(status.state) ? status.state
+                : (status.state === STATE.PAUSED || status.state === STATE.ERROR) ? status.resumeState : -1;
+  $('phases').innerHTML = PHASES.map((phase, i) => {
+    let cssClass = 'phase', time = program ? mmss(program.phases[i]) : '--:--';
+    if (status && status.state === STATE.DONE) cssClass += ' done';
+    else if (current === phase) {
+      cssClass += ' now' + (isRunning(status.state) ? '' : ' paused');
+      time = mmss(status.phaseLeft);
+    } else if (current > phase) cssClass += ' done';
+    return `<div class="${cssClass}">${STATE_NAMES[phase]}<span class="t">${time}</span></div>`;
+  }).join('');
+}
+
+let lastStatus = null;           // ultimo status recebido
+let lastPacketAt = 0;            // quando chegou (ms)
+let packetTimes = [];      // horarios dos pacotes dos ultimos 5 s, para calcular pacotes/s
+
+function render(status) {
+  const total = totalOf(status.program);
+
+  renderWasher(status);
+
+  // Tempo: em espera mostra a duracao do programa; em ciclo, o que falta
+  let left = total, label = 'de duração';
+  if (status.state === STATE.DONE) { left = 0; label = 'concluído'; }
+  else if (status.state !== STATE.IDLE) {
+    left = status.totalLeft;
+    label = `restante · ${Math.round((1 - Math.min(status.totalLeft, total) / (total || 1)) * 100)}%`;
+  }
+  $('bigTime').textContent = mmss(left);
+  $('bigLabel').textContent = label;
+
+  $('stateName').textContent = STATE_NAMES[status.state] ?? `Estado ${status.state}`;
+  let subtitle = `Programa ${PROGRAMS[status.program]?.name ?? status.program}`;
+  if (status.state === STATE.IDLE) subtitle += status.doorLocked ? ' · pronta: aperte BT2 para iniciar' : ' · trave a porta para iniciar';
+  if (status.state === STATE.SPINNING) subtitle += ` · ${Math.round(status.duty * RPM_AT_FULL / 100)} rpm`;
+  if (status.state === STATE.DONE) subtitle += ' · abra a porta ou aperte um botão';
+  $('stateSub').textContent = subtitle;
+  renderPhases(status);
+
+  // Alerta
+  const alert = $('alert');
+  if (status.state === STATE.ERROR) {
+    alert.textContent = `Erro: ${ERROR_NAMES[status.error] ?? status.error}. Resolva a causa e aperte BT2 na máquina.`;
+    alert.classList.remove('hidden');
+  } else if (status.state === STATE.PAUSED && status.error) {
+    alert.textContent = `Pausado: ${ERROR_NAMES[status.error] ?? status.error}.`;
+    alert.classList.remove('hidden');
+  } else {
+    alert.classList.add('hidden');
+  }
+
+  // Programas: destaque no escolhido, contorno na posicao do botao quando difere
+  for (const item of $('programs').children) {
+    const i = Number(item.dataset.i);
+    item.classList.toggle('selected', i === status.program);
+    item.classList.toggle('knob', i === status.knob);
+  }
+
+  // Sensores
+  if (status.sensorsOk) {
+    $('temp').textContent = `${status.temperature.toFixed(1)} °C`;
+    $('hum').textContent = `${status.humidity.toFixed(0)} %`;
+  } else {
+    $('temp').textContent = $('hum').textContent = '--';
+  }
+  setBar($('tempBar'), status.temperature / MAX_TEMP_C, status.temperature > MAX_TEMP_C);
+  setBar($('humBar'), status.humidity / MAX_HUM_PCT, status.humidity > MAX_HUM_PCT);
+  setPill($('doorPill'), status.doorLocked ? 'ok' : 'warn', status.doorLocked ? 'Porta travada' : 'Porta aberta');
+  setPill($('relayPill'), status.relayOn ? 'info' : '',
+          status.relayOn ? (status.state === STATE.FILLING ? 'Válvula ligada' : 'Bomba ligada') : 'Relé desligado');
+  setPill($('sensorPill'), status.sensorsOk ? 'ok' : 'bad', status.sensorsOk ? 'DHT11 ok' : 'DHT11 falhou');
+
+  // Motor
+  $('duty').textContent = `${status.duty} %`;
+  setBar($('dutyBar'), status.duty / 100);
+
+  // Diagnostico
+  $('adcRaw').textContent = status.potRaw;
+  $('adcThumb').style.left = `${status.potRaw / 4095 * 100}%`;
+  $('knob').textContent = PROGRAMS[status.knob]?.name ?? '—';
+  $('proto').textContent = status.version === PROTO_VERSION ? `v${status.version}` : `v${status.version} (esperado v${PROTO_VERSION})`;
+}
+
+function logEvent(text) {
+  const item = document.createElement('li');
+  const timeEl = document.createElement('time');
+  timeEl.textContent = new Date().toLocaleTimeString('pt-BR');
+  item.append(timeEl, document.createTextNode(text));
+  $('log').prepend(item);
+  while ($('log').children.length > 100) $('log').lastChild.remove();
+}
+
+function diffEvents(prev, status) {
+  if (!prev) {
+    logEvent(`Recebendo dados: ${STATE_NAMES[status.state]}, programa ${PROGRAMS[status.program]?.name}`);
+    return;
+  }
+  if (prev.state !== status.state) logEvent(`${STATE_NAMES[prev.state]} → ${STATE_NAMES[status.state]}`);
+  if (prev.program !== status.program) logEvent(`Programa: ${PROGRAMS[status.program]?.name}`);
+  if (prev.doorLocked !== status.doorLocked) logEvent(status.doorLocked ? 'Porta travada' : 'Porta aberta');
+  if (prev.error !== status.error && status.error) logEvent(`Erro: ${ERROR_NAMES[status.error]}`);
+  if (prev.sensorsOk !== status.sensorsOk) logEvent(status.sensorsOk ? 'DHT11 voltou' : 'DHT11 parou de responder');
+}
+
+function onPacket(view) {
+  const status = parsePacket(view);
+  if (!status) { logEvent(`Pacote curto (${view.byteLength} bytes) ignorado`); return; }
+  diffEvents(lastStatus, status);
+  lastStatus = status;
+  lastPacketAt = performance.now();
+  packetTimes.push(lastPacketAt);
+  render(status);
+}
+
+const HISTORY_S = 120, SAMPLE_MS = 500;
+const history = [];   // { duty, temp }
+
+function sampleHistory() {
+  if (!lastStatus || performance.now() - lastPacketAt > 3000) return;   // sem dados recentes, nao inventa
+  history.push({ duty: lastStatus.duty, temp: lastStatus.sensorsOk ? lastStatus.temperature : null });
+  while (history.length > HISTORY_S * 1000 / SAMPLE_MS) history.shift();
+  drawChart();
+}
+
+function drawChart() {
+  const canvas = $('chart'), pixelRatio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (canvas.width !== width * pixelRatio) { canvas.width = width * pixelRatio; canvas.height = height * pixelRatio; }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const css = getComputedStyle(document.documentElement);
+  const pad = 6, maxSamples = HISTORY_S * 1000 / SAMPLE_MS;
+  ctx.strokeStyle = css.getPropertyValue('--line'); ctx.lineWidth = 1;
+  for (const fraction of [0, .5, 1]) {
+    const y = pad + (height - 2 * pad) * fraction;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+  }
+
+  // Uma linha do grafico; pontos null (sensor fora do ar) deixam um buraco
+  const line = (key, max, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    let penDown = false;
+    history.forEach((sample, i) => {
+      if (sample[key] == null) { penDown = false; return; }
+      const x = width - (history.length - 1 - i) * (width / (maxSamples - 1));
+      const y = pad + (height - 2 * pad) * (1 - Math.min(sample[key], max) / max);
+      penDown ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      penDown = true;
+    });
+    ctx.stroke();
+  };
+  line('duty', 100, css.getPropertyValue('--accent'));
+  line('temp', 50, css.getPropertyValue('--warn'));
+}
+
+function tickDiagnostics() {
+  const now = performance.now();
+  packetTimes = packetTimes.filter(t => now - t < 5000);
+  $('rate').textContent = lastStatus ? (packetTimes.length / 5).toFixed(1) : '--';
+  $('age').textContent = lastStatus ? `${((now - lastPacketAt) / 1000).toFixed(1)} s atrás` : '--';
+}
+
+let device = null;          // aparelho escolhido na janela do Chrome
+let statusChar = null;      // caracteristica Status, enquanto conectado
+let userDisconnect = false; // true = foi o usuario que desconectou (nao reconecta sozinho)
+
+function onNotify(event) {
+  onPacket(event.target.value);
+}
+
+async function connect() {
+  stopDemo();
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SERVICE_UUID] }, { name: DEVICE_NAME }],
+      optionalServices: [SERVICE_UUID],
+    });
+  } catch (error) {
+    if (error.name !== 'NotFoundError') logEvent(`Busca cancelada: ${error.message}`);
+    return;   // usuario fechou a janela de escolha
+  }
+  device.addEventListener('gattserverdisconnected', onDisconnected);
+  userDisconnect = false;
+  await openGatt();
+}
+
+async function openGatt(attempt = 1) {
+  setPill($('connPill'), 'warn', 'Conectando…');
+  $('btnConnect').disabled = true;
+  try {
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    statusChar = await service.getCharacteristic(STATUS_UUID);
+    // Mesma funcao sempre: ao reconectar, o navegador nao registra o ouvinte duas vezes
+    statusChar.addEventListener('characteristicvaluechanged', onNotify);
+    await statusChar.startNotifications();
+    onPacket(await statusChar.readValue());   // estado atual sem esperar o primeiro notify
+    setPill($('connPill'), 'ok', `Conectada: ${device.name ?? DEVICE_NAME}`);
+    $('btnConnect').textContent = 'Desconectar';
+    logEvent('Conectada por BLE');
+  } catch (error) {
+    logEvent(`Falha ao conectar (${attempt}/3): ${error.message}`);
+    if (attempt < 3 && !userDisconnect) {
+      setTimeout(() => openGatt(attempt + 1), 1500);
+      return;
+    }
+    setPill($('connPill'), 'bad', 'Falha na conexão');
+    $('btnConnect').textContent = 'Conectar';
+  } finally {
+    $('btnConnect').disabled = false;
+  }
+}
+
+function onDisconnected() {
+  statusChar = null;
+  $('btnConnect').textContent = 'Conectar';
+  if (userDisconnect) {
+    setPill($('connPill'), '', 'Desconectada');
+    logEvent('Desconectada');
+    return;
+  }
+  // Queda inesperada (fora de alcance, placa reiniciou): tenta voltar sozinha
+  logEvent('Conexão caiu, tentando reconectar…');
+  openGatt();
+}
+
+function disconnect() {
+  userDisconnect = true;
+  if (device?.gatt.connected) device.gatt.disconnect();
+}
+
+let demoTimer = null;
+// Estado da maquina simulada. Cada passo (250 ms) equivale a 1 s da placa.
+const demo = { state: STATE.IDLE, resume: STATE.IDLE, program: 0, knob: 0, phase: 0, phaseLeft: 0,
+               secondsInPhase: 0, idleTicks: 0, temp: 24.5, hum: 58 };
+
+function demoStep() {
+  const sim = demo, program = PROGRAMS[sim.program];
+  // Temperatura e umidade passeiam um pouco, para o grafico nao ficar reto
+  sim.secondsInPhase++;
+  sim.temp += (Math.random() - .5) * .2;
+  sim.hum += (Math.random() - .5) * .6;
+
+  if (sim.state === STATE.IDLE) {
+    // Passa o "botao" pelos 7 programas, para no Rapido e inicia
+    sim.idleTicks++;
+    sim.knob = sim.idleTicks < 21 ? Math.floor(sim.idleTicks / 3) % PROGRAMS.length : 1;
+    sim.program = sim.knob;
+    if (sim.idleTicks > 25) {
+      sim.state = STATE.FILLING; sim.phase = 0; sim.phaseLeft = PROGRAMS[sim.program].phases[0]; sim.secondsInPhase = 0;
+    }
+  } else if (isRunning(sim.state)) {
+    if (--sim.phaseLeft <= 0) {
+      if (sim.phase === PHASES.length - 1) { sim.state = STATE.DONE; sim.idleTicks = 0; }
+      else { sim.phase++; sim.state = PHASES[sim.phase]; sim.phaseLeft = program.phases[sim.phase]; sim.secondsInPhase = 0; }
+    }
+  } else if (sim.state === STATE.DONE && ++sim.idleTicks > 6) {
+    sim.state = STATE.IDLE; sim.idleTicks = 0; sim.knob = 0;
+  }
+
+  // Mesmo ritmo de motor_target() no firmware: lavagem 4 s / 2 s, enxague 3 s / 1 s
+  let duty = 0;
+  if (sim.state === STATE.WASHING)  duty = sim.secondsInPhase % 6 < 4 ? program.wash : 0;
+  if (sim.state === STATE.RINSING)  duty = sim.secondsInPhase % 4 < 3 ? program.rinse : 0;
+  if (sim.state === STATE.SPINNING) duty = Math.round(program.rpm * 100 / RPM_AT_FULL);
+
+  let totalLeft = 0;
+  if (isRunning(sim.state)) totalLeft = sim.phaseLeft + program.phases.slice(sim.phase + 1).reduce((a, b) => a + b, 0);
+
+  // Monta o pacote igual ao da placa e passa pelo mesmo caminho
+  const view = new DataView(new ArrayBuffer(PACKET_LEN));
+  const relayOn = sim.state === STATE.FILLING || sim.state === STATE.DRAINING;
+  // Em espera a porta comeca aberta (tirar / colocar roupa) e trava antes de iniciar
+  const doorLocked = !(sim.state === STATE.IDLE && sim.idleTicks < 10);
+  view.setUint8(0, PROTO_VERSION);
+  view.setUint8(1, sim.state);
+  view.setUint8(2, sim.resume);
+  view.setUint8(3, sim.program);
+  view.setUint8(4, 0);
+  view.setUint8(5, (doorLocked ? FLAG_DOOR_LOCKED : 0) | FLAG_SENSORS_OK | (relayOn ? FLAG_RELAY_ON : 0));
+  view.setUint8(6, duty);
+  view.setUint8(7, sim.knob);
+  view.setUint16(8, isRunning(sim.state) ? sim.phaseLeft : 0, true);
+  view.setUint16(10, totalLeft, true);
+  view.setInt16(12, Math.round(sim.temp * 10), true);
+  view.setUint16(14, Math.round(sim.hum * 10), true);
+  view.setUint16(16, Math.min(4095, Math.round(sim.knob * 585 + 290 + (Math.random() - .5) * 40)), true);
+  onPacket(view);
+}
+
+function startDemo() {
+  if (device?.gatt.connected) disconnect();
+  Object.assign(demo, { state: STATE.IDLE, program: 0, knob: 0, idleTicks: 0 });
+  lastStatus = null;
+  demoTimer = setInterval(demoStep, 250);
+  setPill($('connPill'), 'info', 'Demonstração');
+  $('btnDemo').textContent = 'Parar demonstração';
+  logEvent('Demonstração iniciada (ciclo acelerado 4x)');
+}
+
+function stopDemo() {
+  if (!demoTimer) return;
+  clearInterval(demoTimer);
+  demoTimer = null;
+  setPill($('connPill'), '', 'Desconectada');
+  $('btnDemo').textContent = 'Demonstração';
+  logEvent('Demonstração parada');
+}
+
+buildStatic();
+// Sem Web Bluetooth (Firefox, Safari, ou Chrome no Linux sem a flag): so a demonstracao funciona
+if (!navigator.bluetooth) {
+  $('noBt').classList.remove('hidden');
+  $('btnConnect').disabled = true;
+}
+$('btnConnect').addEventListener('click', () => statusChar ? disconnect() : connect());
+// O botao de demonstracao pode estar comentado no HTML: "?." evita o erro que pararia o resto daqui
+$('btnDemo')?.addEventListener('click', () => demoTimer ? stopDemo() : startDemo());
+// Relogios da pagina: grafico a cada 500 ms, diagnostico a cada 500 ms
+setInterval(sampleHistory, SAMPLE_MS);
+setInterval(tickDiagnostics, 500);
+window.addEventListener('resize', drawChart);
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "app_rtos.c"
+        "logger.c"
+        "washer_fsm.c"
+        "actuators.c"
+        "buzzer.c"
+        "leds.c"
+        "buttons.c"
+        "button_lock.c"
+        "potentiometer.c"
+        "sensors.c"
+        "dht11.c"
+        "display.c"
+        "ssd1306_esp32.c"
+        "ble_status.c"
+
+    INCLUDE_DIRS
+        "./include"
+
+    REQUIRES
+        driver
+        esp_adc
+        esp_driver_gpio
+        esp_driver_ledc
+        bt
+        nvs_flash
+)
